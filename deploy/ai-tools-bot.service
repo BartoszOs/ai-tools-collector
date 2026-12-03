@@ -1,0 +1,29 @@
+[Unit]
+Description=AI Tools Collector - Telegram bot + SQLite queue worker
+Documentation=https://github.com/BartoszOs/ai-tools-collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/ai-tools-collector/env
+WorkingDirectory=/opt/ai-tools-collector
+ExecStart=/opt/ai-tools-collector/.venv/bin/python -m ai_collector.telegram_bot
+Restart=always
+RestartSec=10
+# 78 = missing secrets in env: stop instead of restart-looping
+RestartPreventExitStatus=78
+# Hardening: the process reads untrusted web content, so it may only write to its data dir
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ai-tools-collector
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryMax=1200M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

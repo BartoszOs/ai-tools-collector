@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.env
+env
+*.db
+*.db-wal
+*.db-shm
+tools-md/
+cookies.txt
+*.bak-*
+# local operations notes for this deployment
+CLAUDE.md

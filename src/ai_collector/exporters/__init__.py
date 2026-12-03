@@ -1,0 +1,1 @@
+"""Eksport bazy do plików."""
