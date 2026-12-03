@@ -12,6 +12,7 @@ from typing import Callable
 
 import httpx
 
+from ..net import safe_get
 from ..url_utils import extract_urls, normalize_url
 
 log = logging.getLogger(__name__)
@@ -135,7 +136,7 @@ class YtDlpExtractor:
                 if not fmt:
                     continue
                 try:
-                    r = self.http.get(fmt["url"])
+                    r = safe_get(self.http, fmt["url"])
                     r.raise_for_status()
                     text = parser(r.text)
                     if text:
@@ -204,7 +205,7 @@ class GenericWebExtractor:
         self.http = http or httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT})
 
     def extract(self, url: str) -> ExtractedSource:
-        r = self.http.get(url)
+        r = safe_get(self.http, url)
         r.raise_for_status()
         page = r.text[:2_000_000]
         title = _meta(page, "og:title") or _tag(page, "title")

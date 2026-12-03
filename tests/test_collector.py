@@ -333,3 +333,33 @@ def test_pipeline_plain_page_uses_source_url(conn, tmp_path):
     pipe._page_text = lambda url: None
     res = pipe.run("https://pagetool.example/?utm_source=x")
     assert res.outcomes and res.outcomes[0].canonical_url == "https://pagetool.example/"
+
+
+# --- ochrona przed SSRF ----------------------------------------------------------------------
+
+def test_safe_get_blocks_private_and_checks_redirects(monkeypatch):
+    import httpx
+    import pytest as _pt
+    from ai_collector import net
+
+    dns = {"public.example": ["93.184.216.34"], "lan.example": ["192.168.1.98"],
+           "mixed.example": ["93.184.216.34", "10.0.0.1"], "v6.example": ["::ffff:127.0.0.1"]}
+    monkeypatch.setattr(net, "resolve", lambda h: dns.get(h, [h]))
+    for bad in ("http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://lan.example/",
+                "http://mixed.example/", "http://v6.example/", "file:///etc/passwd", "ftp://public.example/",
+                "http://user:pw@public.example/"):
+        with _pt.raises(net.BlockedURL):
+            net.check_url(bad)
+    net.check_url("https://public.example/page")
+
+    def handler(req):
+        if req.url.path == "/go-lan":
+            return httpx.Response(302, headers={"location": "http://lan.example/admin"})
+        if req.url.path == "/go-ok":
+            return httpx.Response(301, headers={"location": "/final"})
+        return httpx.Response(200, text="ok")
+
+    http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    assert net.safe_get(http, "https://public.example/go-ok").text == "ok"
+    with _pt.raises(net.BlockedURL):
+        net.safe_get(http, "https://public.example/go-lan")
