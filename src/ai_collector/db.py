@@ -21,8 +21,22 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+# Kolumny dodane po pierwszym wydaniu — starsze bazy dostają je przy starcie.
+MIGRATIONS = {
+    "ingest_queue": {
+        "next_attempt_at": "TEXT",
+        "transient_retries": "INTEGER NOT NULL DEFAULT 0",
+    },
+}
+
+
 def init_db(conn: sqlite3.Connection, schema_path: Path = SCHEMA_PATH) -> None:
     conn.executescript(schema_path.read_text(encoding="utf-8"))
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, decl in cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
 
 @contextmanager

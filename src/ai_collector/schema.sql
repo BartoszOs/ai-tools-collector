@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS ingest_queue (
     result_summary      TEXT,
     created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     started_at          TEXT,
-    finished_at         TEXT
+    finished_at         TEXT,
+    next_attempt_at     TEXT,
+    transient_retries   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_queue_status ON ingest_queue(status, id);

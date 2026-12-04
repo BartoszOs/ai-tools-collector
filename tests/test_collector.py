@@ -154,7 +154,7 @@ def test_queue_lifecycle(conn):
     assert job.id == jid and job.attempts == 1 and q.claim_next(conn) is None
     q.fail(conn, jid, "timeout", retry=True)
     assert q.claim_next(conn) is None  # odczekanie przed ponowieniem
-    conn.execute("UPDATE ingest_queue SET started_at='2000-01-01T00:00:00Z'")
+    conn.execute("UPDATE ingest_queue SET next_attempt_at='2000-01-01T00:00:00Z'")
     job = q.claim_next(conn)
     assert job.attempts == 2
     assert q.reset_stale(conn) == 1
@@ -582,3 +582,52 @@ def test_facebook_links():
 
     src = Ex().extract("https://www.facebook.com/share/r/x/?mibextid=1")
     assert src.platform == "facebook" and src.title == "Seven GitHub repos" and src.author_handle == "Lucas AI"
+
+
+def test_transient_errors_postpone_without_using_attempts(conn):
+    import httpx
+
+    from ai_collector import ingest_queue as iq
+    from ai_collector.transient import is_transient
+
+    req = httpx.Request("GET", "https://x")
+    assert is_transient(httpx.HTTPStatusError("503", request=req, response=httpx.Response(503, request=req)))
+    assert not is_transient(httpx.HTTPStatusError("400", request=req, response=httpx.Response(400, request=req)))
+    assert is_transient(httpx.ConnectTimeout("t"))
+    assert not is_transient(ValueError("bug"))
+    try:
+        try:
+            raise httpx.ReadTimeout("slow")
+        except httpx.ReadTimeout as e:
+            raise RuntimeError("wrapped") from e
+    except RuntimeError as wrapped:
+        assert is_transient(wrapped)
+
+    job_id, _ = iq.enqueue(conn, "https://example.com/a")
+    job = iq.claim_next(conn)
+    assert job.attempts == 1
+    assert iq.postpone(conn, job_id, "503") == iq.TRANSIENT_DELAYS[0]
+    row = conn.execute("SELECT status, attempts, transient_retries, next_attempt_at FROM ingest_queue").fetchone()
+    assert row["status"] == "pending" and row["attempts"] == 0 and row["transient_retries"] == 1
+    assert iq.claim_next(conn) is None  # jeszcze nie pora
+    conn.execute("UPDATE ingest_queue SET next_attempt_at='2000-01-01T00:00:00Z'")
+    assert iq.claim_next(conn).id == job_id
+    conn.execute("UPDATE ingest_queue SET transient_retries=?", (len(iq.TRANSIENT_DELAYS),))
+    assert iq.postpone(conn, job_id, "503") is None  # limit wyczerpany → zwykłe fail
+
+
+def test_migration_adds_queue_columns(tmp_path):
+    import sqlite3 as s3
+
+    from ai_collector.db import open_initialized
+
+    p = tmp_path / "old.db"
+    c = s3.connect(p)
+    c.execute("CREATE TABLE ingest_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, chat_id INTEGER, "
+              "reply_to_message_id INTEGER, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL "
+              "DEFAULT 0, error_message TEXT, result_summary TEXT, created_at TEXT, started_at TEXT, finished_at TEXT)")
+    c.commit()
+    c.close()
+    conn = open_initialized(p)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ingest_queue)")}
+    assert {"next_attempt_at", "transient_retries"} <= cols

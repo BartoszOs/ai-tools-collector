@@ -18,6 +18,7 @@ from .config import Settings
 from .db import open_initialized
 from .pipeline import Pipeline, PermanentError
 from .repository import queue_stats, search_tools, tool_count
+from .transient import is_transient
 from .url_utils import extract_urls, normalize_url
 
 log = logging.getLogger("ai_collector.bot")
@@ -118,6 +119,12 @@ class QueueWorker:
             await asyncio.to_thread(q.fail, self.conn, job.id, str(exc), False)
             await self.notify(job, f"❌ {job.url}\n{exc}")
         except Exception as exc:  # noqa: BLE001
+            if is_transient(exc):
+                delay = await asyncio.to_thread(q.postpone, self.conn, job.id, f"{type(exc).__name__}: {exc}")
+                if delay is not None:
+                    log.warning("zadanie #%d: błąd przejściowy (%s: %s) — ponowię za %d min",
+                                job.id, type(exc).__name__, str(exc)[:200], delay // 60)
+                    return
             log.exception("zadanie #%d nieudane", job.id)
             retry = job.attempts < self.settings.max_attempts
             await asyncio.to_thread(q.fail, self.conn, job.id, f"{type(exc).__name__}: {exc}", retry)
