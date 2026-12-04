@@ -97,10 +97,13 @@ class YtDlpExtractor:
     platform = "other"
 
     def __init__(self, cookies_file: str = "", transcriber: Transcriber | None = None,
-                 max_audio_seconds: int = 900, http: httpx.Client | None = None):
+                 max_audio_seconds: int = 900, http: httpx.Client | None = None,
+                 video_reader: Transcriber | None = None, max_video_seconds: int = 300):
         self.cookies_file = cookies_file
         self.transcriber = transcriber
         self.max_audio_seconds = max_audio_seconds
+        self.video_reader = video_reader
+        self.max_video_seconds = max_video_seconds
         self.http = http or httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT})
 
     def _ydl_opts(self, **extra) -> dict:
@@ -169,6 +172,30 @@ class YtDlpExtractor:
             text = self.transcriber(files[0])
             return (text or "").strip()[:MAX_TRANSCRIPT_CHARS] or None
 
+    def read_video(self, url: str, duration: int | None) -> str | None:
+        """Krótki film → Gemini: tekst widoczny na ekranie (nazwy, owner/repo, adresy) i mowa."""
+        if not self.video_reader:
+            return None
+        if duration and duration > self.max_video_seconds:
+            return None  # brak długości (częste na Instagramie) → limit pilnuje rozmiar pliku w formacie
+        import yt_dlp
+
+        with tempfile.TemporaryDirectory(prefix="aitc-video-") as tmp:
+            opts = self._ydl_opts(
+                skip_download=False,
+                format="best[height<=720][ext=mp4][filesize<80M]/best[height<=720][filesize<80M]/"
+                       "bestvideo[height<=720]+bestaudio/best[filesize<80M]",
+                merge_output_format="mp4",
+                outtmpl=str(Path(tmp) / "video.%(ext)s"),
+            )
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+            files = [f for f in sorted(Path(tmp).glob("video.*")) if f.suffix != ".part"]
+            if not files:
+                return None
+            text = self.video_reader(files[0])
+            return (text or "").strip()[:MAX_TRANSCRIPT_CHARS] or None
+
     def author_of(self, info: dict) -> str | None:
         return info.get("uploader_id") or info.get("channel") or info.get("uploader")
 
@@ -185,6 +212,16 @@ class YtDlpExtractor:
         )
         src.candidate_links = [normalize_url(u) for u in extract_urls(desc)]
         src.transcript = self.fetch_subtitles(info)
+        if self.video_reader and (not src.duration or src.duration <= self.max_video_seconds):
+            try:
+                seen = self.read_video(url, src.duration)
+                if seen:
+                    src.transcript = (f"{src.transcript}\n\n=== Odczyt wideo ===\n{seen}" if src.transcript
+                                      else seen)
+                    src.notes.append("odczyt wideo: tekst na ekranie + mowa")
+            except Exception as exc:  # noqa: BLE001 — wtedy zostaje samo audio
+                log.warning("odczyt wideo nieudany: %s", exc)
+                src.notes.append(f"odczyt wideo nieudany: {str(exc)[:200]}")
         if not src.transcript:
             try:
                 src.transcript = self.transcribe_audio(url, src.duration)

@@ -30,6 +30,9 @@ class Settings:
     # auto | whisper | gemini | off — transkrypcja audio, gdy brak napisów
     audio_transcription: str = "auto"
     max_audio_seconds: int = 900
+    # auto | off — odczyt krótkich filmów przez Gemini (tekst na ekranie + mowa)
+    video_reading: str = "auto"
+    max_video_seconds: int = 300
     ytdlp_cookies_file: str = ""
     max_tools_per_source: int = 5
     max_attempts: int = 3
@@ -47,6 +50,8 @@ class Settings:
             github_token=(e("GITHUB_TOKEN") or "").strip(),
             audio_transcription=(e("AUDIO_TRANSCRIPTION") or "auto").strip().lower(),
             max_audio_seconds=int(e("MAX_AUDIO_SECONDS") or 900),
+            video_reading=(e("VIDEO_READING") or "auto").strip().lower(),
+            max_video_seconds=int(e("MAX_VIDEO_SECONDS") or 300),
             ytdlp_cookies_file=(e("YTDLP_COOKIES_FILE") or "").strip(),
             max_tools_per_source=int(e("MAX_TOOLS_PER_SOURCE") or 5),
             max_attempts=int(e("QUEUE_MAX_ATTEMPTS") or 3),

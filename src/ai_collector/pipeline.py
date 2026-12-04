@@ -116,9 +116,15 @@ class Pipeline:
                 return t
         return self.analyzer.transcribe  # auto bez whisper → Gemini
 
+    def _video_reader(self):
+        if self.settings.video_reading == "off":
+            return None
+        return getattr(self.analyzer, "read_video", None)
+
     def _default_extractor(self, platform: str):
         return get_extractor(platform, cookies_file=self.settings.ytdlp_cookies_file,
-                             transcriber=self._transcriber(), max_audio_seconds=self.settings.max_audio_seconds)
+                             transcriber=self._transcriber(), max_audio_seconds=self.settings.max_audio_seconds,
+                             video_reader=self._video_reader(), max_video_seconds=self.settings.max_video_seconds)
 
     # --- kroki ------------------------------------------------------------------------------
 

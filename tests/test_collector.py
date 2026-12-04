@@ -529,3 +529,36 @@ def test_author_repo_preferred_over_name_match(conn, tmp_path):
 
     res = _skill_pipe(conn, tmp_path, AuthorAnalyzer(), NameHit()).run("https://youtu.be/abc")
     assert res.outcomes[0].canonical_url == "https://github.com/cloudflare/security-audit-skill"
+
+
+def test_video_reading_added_to_transcript(monkeypatch, tmp_path):
+    from ai_collector.extractors.base import YtDlpExtractor
+
+    calls = []
+
+    class Ex(YtDlpExtractor):
+        platform = "instagram"
+
+        def fetch_info(self, url):
+            return {"title": "5 repos", "description": "Comment SOLO", "duration": None}
+
+        def read_video(self, url, duration):
+            calls.append(duration)
+            return self.video_reader(tmp_path / "v.mp4")
+
+        def transcribe_audio(self, url, duration):
+            raise AssertionError("audio niepotrzebne, gdy jest odczyt wideo")
+
+    reader = lambda path: "TEKST NA EKRANIE:\n- Coolify (67.5k)\nMOWA:\n- brak mowy"
+    src = Ex(video_reader=reader).extract("https://instagram.com/reel/x")
+    assert "Coolify" in src.transcript and calls == [None]
+    assert "odczyt wideo: tekst na ekranie + mowa" in src.notes
+    # za długi film → bez odczytu wideo
+    class Long(Ex):
+        def fetch_info(self, url):
+            return {"title": "t", "description": "", "duration": 3600}
+
+        def transcribe_audio(self, url, duration):
+            return "mowa"
+
+    assert Long(video_reader=reader, max_video_seconds=300).extract("https://youtu.be/x").transcript == "mowa"

@@ -23,6 +23,10 @@ link ──▶ Telegram bot ──▶ SQLite queue ──▶ worker
 ## Features
 
 - **Sources:** YouTube, TikTok, Instagram (public posts work without login), GitHub, plain web pages.
+- **Reads the video, not only the audio:** short videos (up to `MAX_VIDEO_SECONDS`, default 300 s; Instagram
+  reels without a known length too) are sent to Gemini, which copies the on-screen text (tool names, `owner/repo`,
+  URLs, GitHub screenshots) and the speech. Music-only reels that show tools as captions now work.
+  Set `VIDEO_READING=off` to use audio only.
 - **Finds tools mentioned only by name:** several tools/skills per video; when there is no link, it searches GitHub
   by name, by the author's organisation and by keywords, then (with `GITHUB_TOKEN`) for `SKILL.md` files in code,
   and finally the web (DuckDuckGo). A skill that lives in a folder of a larger repo is stored with its folder URL.
@@ -116,6 +120,8 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `TOOLS_MD_DIR` | `/var/lib/ai-tools-collector/tools-md` | Markdown export |
 | `AUDIO_TRANSCRIPTION` | `auto` | `auto`, `whisper`, `gemini` or `off` |
 | `MAX_AUDIO_SECONDS` | `900` | longer audio is not transcribed |
+| `VIDEO_READING` | `auto` | `off` = do not send videos to Gemini (audio only) |
+| `MAX_VIDEO_SECONDS` | `300` | longer videos are not read visually |
 | `YTDLP_COOKIES_FILE` | — | cookies for login-only content |
 | `MAX_TOOLS_PER_SOURCE` | `5` | tools taken from one link |
 | `QUEUE_MAX_ATTEMPTS` | `3` | retries per link |
