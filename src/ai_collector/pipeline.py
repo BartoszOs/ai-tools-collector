@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Callable
@@ -10,7 +11,7 @@ from .config import Settings
 from .db import tx
 from .enrichers.comparator import BetterMatch, ToolRecord, add_link, check_better, link_source, upsert_source, \
     upsert_tool
-from .enrichers.github import GitHubClient, RepoInfo
+from .enrichers.github import GitHubClient, RepoInfo, parse_github_location
 from .enrichers.llm_analyzer import GeminiAnalyzer, ToolMention, make_whisper_transcriber
 from .exporters.markdown import export_all
 from .extractors import ExtractedSource, GenericWebExtractor, get_extractor
@@ -18,6 +19,16 @@ from .url_utils import detect_platform, github_repo_from_url, normalize_url, slu
 
 log = logging.getLogger(__name__)
 MIN_REPO_CONFIDENCE = 0.6
+DEEP_SEARCH_CONFIDENCE = 0.75  # bez linku i nie po nazwie — wymagamy większej pewności
+_VIA = {"web": "znalezione przez wyszukiwarkę", "code-search": "znalezione w kodzie GitHub (SKILL.md)",
+        "github-search": "znalezione szerszym wyszukiwaniem GitHub"}
+_STOP_WORDS = {"skill", "skills", "claude", "code", "plugin", "the", "for", "and", "tool", "agent", "mcp",
+               "server", "with", "app", "open", "source"}
+
+
+def _key_words(name: str) -> set[str]:
+    words = {w for w in re.split(r"[^a-z0-9]+", slugify(name).replace("-", " ")) if len(w) >= 3}
+    return words - _STOP_WORDS
 
 
 class PermanentError(Exception):
@@ -36,6 +47,7 @@ class ToolOutcome:
     stars: int | None
     better: BetterMatch | None = None
     archived_repo: bool = False
+    found_via: str | None = None
 
 
 @dataclass
@@ -62,6 +74,8 @@ class PipelineResult:
             if o.summary_short:
                 lines.append(f"  {o.summary_short}")
             lines.append(f"  {o.canonical_url}")
+            if o.found_via in _VIA:
+                lines.append(f"  🔎 nie było linku — {_VIA[o.found_via]}, warto sprawdzić")
             if o.archived_repo:
                 lines.append("  ⚠️ repozytorium jest zarchiwizowane")
             if o.better:
@@ -74,7 +88,8 @@ class PipelineResult:
 class Pipeline:
     def __init__(self, settings: Settings, conn: sqlite3.Connection, analyzer: GeminiAnalyzer | None = None,
                  github: GitHubClient | None = None,
-                 extractor_factory: Callable[[str], object] | None = None):
+                 extractor_factory: Callable[[str], object] | None = None,
+                 web_search: Callable[[str, int], list[tuple[str, str]]] | None | bool = True):
         self.settings = settings
         self.conn = conn
         if analyzer is None:
@@ -84,6 +99,10 @@ class Pipeline:
         self.analyzer = analyzer
         self.github = github or GitHubClient(settings.github_token)
         self.extractor_factory = extractor_factory or self._default_extractor
+        if web_search is True:
+            from .enrichers.web_search import search_web
+            web_search = search_web
+        self.web_search = web_search or None
 
     # --- konfiguracja ekstraktorów ---------------------------------------------------------
 
@@ -103,9 +122,23 @@ class Pipeline:
 
     # --- kroki ------------------------------------------------------------------------------
 
-    def _resolve_repo(self, m: ToolMention, gh_links: dict[tuple[str, str], str]) -> RepoInfo | None:
+    def _resolve_repo(self, m: ToolMention, gh_links: dict[tuple[str, str], str]
+                      ) -> tuple[RepoInfo | None, ToolMention]:
+        repo = self._resolve_by_name(m, gh_links)
+        if repo and m.author and not m.github_url:
+            owner = slugify(m.author).replace("-", "")
+            if owner and repo.full_name.split("/")[0].lower().replace("-", "") != owner:
+                # po nazwie wyszło repo kogoś innego niż autor ze źródła — sprawdź najpierw u autora
+                deep, m2 = self._deep_search(m)
+                if deep and deep.full_name.split("/")[0].lower().replace("-", "") == owner:
+                    return deep, m2
+        if repo or m.homepage_url:
+            return repo, m
+        return self._deep_search(m)
+
+    def _resolve_by_name(self, m: ToolMention, gh_links: dict[tuple[str, str], str]) -> RepoInfo | None:
         if m.github_url and github_repo_from_url(m.github_url):
-            repo = self.github.get_repo_by_url(m.github_url)
+            repo = self._repo_at(m.github_url)
             if repo:
                 return repo
         want = slugify(m.name)
@@ -123,6 +156,118 @@ class Pipeline:
         if choice.full_name not in {c.full_name for c in cands}:
             return None
         return self.github.get_repo(*choice.full_name.split("/", 1))
+
+    def _repo_at(self, url: str, via: str | None = None) -> RepoInfo | None:
+        """Repo (i ewentualnie folder w nim) pod adresem GitHub; None, gdy repo lub folder nie istnieje."""
+        loc = parse_github_location(url)
+        if not loc:
+            return None
+        owner, name, path = loc
+        repo = self.github.get_repo(owner, name)
+        if repo is None:
+            return None
+        if path and hasattr(self.github, "path_doc"):
+            doc = self.github.path_doc(*repo.full_name.split("/", 1), path)
+            if doc is None:
+                return None
+            repo.subpath = path
+            if doc:
+                repo.readme = doc
+        repo.found_via = via
+        return repo
+
+    def _plausible(self, m: ToolMention, repo: RepoInfo) -> bool:
+        """Czy znalezione repo/folder pasuje do nazwy (ochrona przed przypadkowym trafieniem wyszukiwarki).
+
+        Wszystkie znaczące słowa nazwy muszą być w nazwie repo/folderu albo w jego opisie. Dla trafienia z
+        wyszukiwania w kodzie (SKILL.md, w którym pada nazwa) wystarczy też treść opisu skilla."""
+        words = _key_words(m.name)
+        if not words:
+            return True
+        hay = " ".join([repo.full_name, repo.subpath or "", repo.description or ""]).lower()
+        if repo.found_via == "code-search":
+            hay += " " + (repo.readme or "")[:3000].lower()
+        hay = hay.replace("-", " ").replace("_", " ")
+        return all(w in hay for w in words)
+
+    def _deep_search(self, m: ToolMention) -> tuple[RepoInfo | None, ToolMention]:
+        """Gdy po nazwie nic nie ma: skill w kodzie GitHub (SKILL.md), potem wyszukiwarka Google przez Gemini."""
+        # 1) kod GitHub: plik SKILL.md, w którym pada nazwa (tylko z tokenem GitHub)
+        search_code = getattr(self.github, "search_code", None)
+        if search_code:
+            hits = []
+            owner = slugify(m.author or "").replace("-", "")
+            if owner:  # najpierw oryginał u autora, potem wszędzie (kopie w zbiorach skilli są częste)
+                hits = search_code(f'"{m.name}" filename:SKILL.md user:{owner}')
+            if not hits:
+                hits = search_code(f'"{m.name}" filename:SKILL.md')
+            folders: dict[str, str] = {}
+            for full, path in hits:
+                folder = path.rsplit("/", 1)[0] if "/" in path else ""
+                folders.setdefault(f"{full}/{folder}".rstrip("/"), full)
+            if folders:
+                briefs = [f"{k} (plik SKILL.md)" for k in folders]
+                choice = self.analyzer.choose_repo(m.name, m.context, briefs)
+                if choice.full_name in folders and choice.confidence >= MIN_REPO_CONFIDENCE:
+                    full = folders[choice.full_name]
+                    sub = choice.full_name[len(full) + 1:]
+                    url = f"https://github.com/{full}" + (f"/tree/HEAD/{sub}" if sub else "")
+                    repo = self._repo_at(url, via="code-search")
+                    if repo and self._plausible(m, repo):
+                        return repo, m
+        # 2) szersze szukanie repozytoriów: słowa kluczowe i organizacja autora, 3) wyszukiwarka internetowa
+        cands: dict[str, tuple[str, str]] = {}  # klucz "owner/repo[/folder]" → (adres, sposób)
+        brief: dict[str, str] = {}
+        for repo in self._github_variants(m):
+            cands.setdefault(repo.full_name, (repo.html_url, "github-search"))
+            brief.setdefault(repo.full_name, repo.brief())
+        if self.web_search:
+            for url, title in self.web_search(f"{m.name} site:github.com", 8):
+                loc = parse_github_location(url)
+                if not loc:
+                    continue
+                key = f"{loc[0]}/{loc[1]}" + (f"/{loc[2]}" if loc[2] else "")
+                cands.setdefault(key, (url, "web"))
+                brief.setdefault(key, f"{key} — {title}")
+        if not cands:
+            return None, m
+        keys = list(cands)[:10]
+        choice = self.analyzer.choose_repo(m.name, m.context, [brief[k] for k in keys])
+        picked = (choice.full_name or "").strip().strip("/")
+        if picked not in cands or choice.confidence < DEEP_SEARCH_CONFIDENCE:
+            return None, m
+        url, via = cands[picked]
+        repo = self._repo_at(url, via=via)
+        if repo and self._plausible(m, repo):
+            log.info("%s: znalezione (%s) → %s", m.name, via, repo.location_url)
+            return repo, m
+        return None, m
+
+    def _github_variants(self, m: ToolMention) -> list[RepoInfo]:
+        """Repozytoria z wyszukiwarki GitHub dla oczyszczonej nazwy i dla organizacji autora."""
+        search = getattr(self.github, "search_repos_raw", None)
+        if not search:
+            return []
+        name = re.sub(r"[\'’]s\b", "", m.name)
+        words = [w for w in re.split(r"[^\w-]+", name.lower()) if len(w) >= 3]
+        owners = []
+        if m.author:
+            owners.append(m.author)
+        owners += [w for w in words if w not in _STOP_WORDS][:2]
+        found: list[RepoInfo] = []
+        tried = set()
+        for owner in owners:
+            o = slugify(owner).replace("-", "")
+            if not o or o in tried:
+                continue
+            tried.add(o)
+            if self.github.owner_exists(o):
+                rest = [w for w in words if w != o and w not in ("skill", "skills", "plugin")]
+                found += search(f"user:{o} {' '.join(rest)}".strip(), 5)
+                if found:
+                    break
+        found += search(" ".join(words), 5)
+        return found
 
     def _page_text(self, url: str) -> str | None:
         try:
@@ -156,7 +301,7 @@ class Pipeline:
                     gh_links.setdefault(parsed, link)
             used = set()
             for m in mentions:
-                repo = self._resolve_repo(m, gh_links)
+                repo, m = self._resolve_repo(m, gh_links)
                 if repo:
                     used.add(repo.full_name.lower())
                 resolved.append((m, repo))
@@ -200,7 +345,9 @@ class Pipeline:
     def _store_tool(self, m: ToolMention, repo: RepoInfo | None, source: ExtractedSource,
                     source_id: int) -> ToolOutcome | None:
         homepage = m.homepage_url or (repo.homepage if repo else None)
-        if repo:
+        if repo and repo.subpath:
+            canonical = normalize_url(repo.html_url) + "/tree/" + (repo.default_branch or "HEAD") + "/" + repo.subpath
+        elif repo:
             canonical = normalize_url(repo.html_url)
         elif homepage:
             canonical = normalize_url(homepage)
@@ -226,6 +373,8 @@ class Pipeline:
             tool_id, created = upsert_tool(self.conn, rec)
             if repo:
                 add_link(self.conn, tool_id, normalize_url(repo.html_url), "github")
+                if repo.subpath:
+                    add_link(self.conn, tool_id, canonical, "skill")
             if homepage:
                 add_link(self.conn, tool_id, normalize_url(homepage), "homepage")
             add_link(self.conn, tool_id, source.url, "source")
@@ -233,4 +382,5 @@ class Pipeline:
             slug = self.conn.execute("SELECT slug FROM tools WHERE id = ?", (tool_id,)).fetchone()[0]
         return ToolOutcome(tool_id=tool_id, name=rec.name, slug=slug, canonical_url=canonical, created=created,
                            category=rec.category, summary_short=rec.summary_short, stars=rec.github_stars,
-                           better=better, archived_repo=bool(repo and repo.archived))
+                           better=better, archived_repo=bool(repo and repo.archived),
+                           found_via=repo.found_via if repo else None)

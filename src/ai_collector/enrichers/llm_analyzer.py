@@ -25,6 +25,8 @@ class ToolMention(BaseModel):
     name: str = Field(description="Nazwa narzędzia/projektu dokładnie jak w źródle")
     github_url: str | None = Field(None, description="Link do repo GitHub, tylko jeśli występuje w źródle")
     homepage_url: str | None = Field(None, description="Strona narzędzia, tylko jeśli występuje w źródle")
+    author: str | None = Field(None, description="Autor lub organizacja/firma stojąca za narzędziem (np. "
+                                                 "'cloudflare', 'anthropics'), tylko jeśli wynika ze źródła")
     context: str = Field(description="1–2 zdania: co źródło mówi o narzędziu")
 
 
@@ -45,7 +47,8 @@ class ToolAnalysis(BaseModel):
 
 
 class RepoChoice(BaseModel):
-    full_name: str | None = Field(None, description="owner/repo z listy kandydatów albo null, gdy żaden nie pasuje")
+    full_name: str | None = Field(None, description="Identyfikator kandydata dokładnie jak na początku jego linii "
+                                                    "(owner/repo albo owner/repo/ścieżka) albo null, gdy żaden nie pasuje")
     confidence: float = Field(ge=0, le=1)
     reason: str
 
@@ -100,17 +103,21 @@ class GeminiAnalyzer:
         prompt = (
             f"Wypisz narzędzia/projekty AI lub dev (max {max_tools}), które to źródło faktycznie poleca lub "
             "omawia. Pomiń ogólne platformy (YouTube, ChatGPT jako takie), chyba że są głównym tematem. "
-            "Uwzględniaj też narzędzia wymienione tylko z nazwy (bez linku). Gdy źródło niczego nie omawia, "
+            "Uwzględniaj też narzędzia wymienione tylko z nazwy (bez linku). Skille, pluginy i serwery MCP "
+            "(np. dla Claude Code) wypisuj każdy osobno, z nazwą możliwie dokładną; w context podaj autora lub "
+            "organizację, jeśli padła. Gdy źródło niczego nie omawia, "
             "zwróć pustą listę.\n\n=== ŹRÓDŁO ===\n" + source_text
         )
         return self._ask(prompt, MentionList).tools[:max_tools]
 
     def choose_repo(self, tool_name: str, context: str, candidates_brief: list[str]) -> RepoChoice:
         prompt = (
-            f"Narzędzie: {tool_name}\nKontekst ze źródła: {context}\n\nKandydaci z wyszukiwarki GitHub:\n"
+            f"Narzędzie: {tool_name}\nKontekst ze źródła: {context}\n\nKandydaci (repozytoria GitHub lub foldery "
+            "w nich, np. skille):\n"
             + "\n".join(candidates_brief)
-            + "\n\nWybierz oficjalne repozytorium TEGO narzędzia. Fork, lista 'awesome' czy projekt o podobnej "
-              "nazwie to null."
+            + "\n\nWybierz oficjalne repozytorium (albo folder ze skillem) TEGO narzędzia. Fork, lista 'awesome' "
+              "czy projekt o podobnej nazwie to null. Gdy skill ma własne repo autora i kopię w cudzym zbiorze, "
+              "wybierz oryginał autora."
         )
         return self._ask(prompt, RepoChoice, temperature=0)
 

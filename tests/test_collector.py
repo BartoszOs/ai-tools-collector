@@ -363,3 +363,169 @@ def test_safe_get_blocks_private_and_checks_redirects(monkeypatch):
     assert net.safe_get(http, "https://public.example/go-ok").text == "ok"
     with _pt.raises(net.BlockedURL):
         net.safe_get(http, "https://public.example/go-lan")
+
+
+def test_extract_obfuscated_urls():
+    from ai_collector.url_utils import deobfuscate
+
+    msg = "Hey there. You can try it here.\n\nhttps:// github .com/nicedreamzapp/claude-code-local"
+    assert extract_urls(msg) == ["https://github.com/nicedreamzapp/claude-code-local"]
+    assert extract_urls("https:// github .com/nicedreamzapp/claude-code-local") == [
+        "https://github.com/nicedreamzapp/claude-code-local"]
+    assert extract_urls("repo: github . com/ a/b") == ["https://github.com/a/b"]
+    assert extract_urls("strona https : // example [.] ai/tool") == ["https://example.ai/tool"]
+    assert extract_urls("https://foo (dot) dev/x i tyle") == ["https://foo.dev/x"]
+    assert extract_urls("HTTPS:// tool .io") == ["https://tool.io"]
+    # zwykłe zdania bez zmian
+    assert deobfuscate("Zobacz https://x.io. me too") == "Zobacz https://x.io. me too"
+    assert deobfuscate("Koniec zdania. com dalej") == "Koniec zdania. com dalej"
+    assert extract_urls("Zobacz https://github.com/a/b. oraz github.com/c/d") == [
+        "https://github.com/a/b", "https://github.com/c/d"]
+
+
+# --- szukanie skilli bez linku ---------------------------------------------------------------
+
+def test_parse_github_location():
+    from ai_collector.enrichers.github import parse_github_location
+
+    assert parse_github_location("https://github.com/org/skills/tree/main/skills/audit") == ("org", "skills", "skills/audit")
+    assert parse_github_location("https://github.com/org/skills/blob/main/skills/audit/SKILL.md") == (
+        "org", "skills", "skills/audit")
+    assert parse_github_location("https://github.com/org/repo") == ("org", "repo", None)
+    assert parse_github_location("https://github.com/org/repo/tree/main/../../x") == ("org", "repo", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_web(monkeypatch):
+    import ai_collector.enrichers.web_search as ws
+
+    monkeypatch.setattr(ws, "search_web", lambda q, limit=10, http=None: [])
+
+
+class SkillGitHub(FakeGitHub):
+    """Repo 'org/skills' z folderem skills/web-audit i repo 'cloudflare/security-audit-skill'."""
+
+    REPOS = {
+        "org/skills": dict(description="Agent skills", stars=900),
+        "cloudflare/security-audit-skill": dict(description="A coding-agent skill for security audits", stars=80000),
+        "x/unrelated": dict(description="something else", stars=5),
+    }
+
+    def __init__(self, code_hits=()):
+        super().__init__()
+        self.code_hits = list(code_hits)
+        self.raw_queries = []
+
+    def search_repos(self, query, limit=6):
+        return []
+
+    def get_repo(self, owner, name, with_readme=True):
+        key = f"{owner}/{name}".lower()
+        if key not in self.REPOS:
+            return None
+        d = self.REPOS[key]
+        return RepoInfo(full_name=key, html_url=f"https://github.com/{key}", stars=d["stars"],
+                        description=d["description"], default_branch="main", readme="# readme")
+
+    def path_doc(self, owner, repo, path):
+        return "# Web audit skill\nAudits websites." if path == "skills/web-audit" else None
+
+    def search_code(self, query, limit=8):
+        return self.code_hits
+
+    def owner_exists(self, login):
+        return login in ("cloudflare", "org")
+
+    def search_repos_raw(self, q, limit=5):
+        self.raw_queries.append(q)
+        if q.startswith("user:cloudflare"):
+            return [self.get_repo("cloudflare", "security-audit-skill")]
+        return []
+
+
+class SkillAnalyzer(FakeAnalyzer):
+    def __init__(self, choice=None, name="Cloudflare's audit skill"):
+        super().__init__()
+        self.choice = choice
+        self.name = name
+        self.briefs = None
+
+    def identify_tools(self, text, max_tools=5):
+        return [ToolMention(name=self.name, context="skill do audytu stron")]
+
+    def choose_repo(self, name, context, briefs):
+        self.briefs = briefs
+        return RepoChoice(full_name=self.choice, confidence=0.9 if self.choice else 0, reason="x")
+
+    def analyze_tool(self, name, ctx, repo_brief, readme, page_text=None):
+        self.readme_seen = readme
+        return ToolAnalysis(name=name, category="automation", summary_short="s", description_detailed="d",
+                            use_cases=[], tech_stack=[], deployment_type="other", tags=["skillx"])
+
+
+def _skill_pipe(conn, tmp_path, analyzer, github, web=None):
+    st = replace(Settings(), md_dir=tmp_path / "md")
+    return Pipeline(st, conn, analyzer=analyzer, github=github, extractor_factory=lambda p: FakeExtractor(),
+                    web_search=web)
+
+
+def test_skill_found_by_author_org_search(conn, tmp_path):
+    gh = SkillGitHub()
+    an = SkillAnalyzer(choice="cloudflare/security-audit-skill")
+    res = _skill_pipe(conn, tmp_path, an, gh).run("https://youtu.be/abc")
+    assert gh.raw_queries[0] == "user:cloudflare audit"
+    assert res.outcomes and res.outcomes[0].canonical_url == "https://github.com/cloudflare/security-audit-skill"
+    assert res.outcomes[0].found_via == "github-search" and "nie było linku" in res.summary()
+
+
+def test_skill_folder_found_by_web_search(conn, tmp_path):
+    web = lambda q, limit: [("https://github.com/org/skills/blob/main/skills/web-audit/SKILL.md", "web-audit skill")]
+    an = SkillAnalyzer(choice="org/skills/skills/web-audit", name="Web Audit skill")
+    res = _skill_pipe(conn, tmp_path, an, SkillGitHub(), web=web).run("https://youtu.be/abc")
+    assert any(b.startswith("org/skills/skills/web-audit") for b in an.briefs)
+    o = res.outcomes[0]
+    assert o.canonical_url == "https://github.com/org/skills/tree/main/skills/web-audit" and o.found_via == "web"
+    assert an.readme_seen.startswith("# Web audit skill")  # opis z SKILL.md, nie README całego repo
+    links = {(l[0], l[1]) for l in conn.execute("SELECT url, link_type FROM tool_links")}
+    assert ("https://github.com/org/skills", "github") in links and (o.canonical_url, "skill") in links
+
+
+def test_skill_found_by_code_search(conn, tmp_path):
+    gh = SkillGitHub(code_hits=[("org/skills", "skills/web-audit/SKILL.md")])
+    an = SkillAnalyzer(choice="org/skills/skills/web-audit", name="Web Audit skill")
+    res = _skill_pipe(conn, tmp_path, an, gh).run("https://youtu.be/abc")
+    assert res.outcomes and res.outcomes[0].found_via == "code-search"
+
+
+def test_deep_search_rejects_low_confidence_missing_folder_and_unrelated(conn, tmp_path):
+    web = lambda q, limit: [("https://github.com/org/skills/tree/main/skills/nope", "x"),
+                            ("https://github.com/x/unrelated", "y")]
+    for choice in (None, "org/skills/skills/nope", "x/unrelated", "not/in-list"):
+        an = SkillAnalyzer(choice=choice, name="Web Audit skill")
+        res = _skill_pipe(conn, tmp_path, an, SkillGitHub(), web=web).run("https://youtu.be/abc")
+        assert not res.outcomes and "nie znalazłem" in res.summary(), choice
+
+
+def test_web_search_parser():
+    from ai_collector.enrichers.web_search import parse_results
+
+    page = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fa%2Fb'
+            '&amp;rut=x">A <b>B</b></a><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">ad</a>')
+    assert parse_results(page) == [("https://github.com/a/b", "A B")]
+
+
+def test_author_repo_preferred_over_name_match(conn, tmp_path):
+    class NameHit(SkillGitHub):
+        def search_repos(self, query, limit=6):
+            return [self.get_repo("x", "unrelated")]
+
+    class AuthorAnalyzer(SkillAnalyzer):
+        def identify_tools(self, text, max_tools=5):
+            return [ToolMention(name="security audit skill", context="skill", author="Cloudflare")]
+
+        def choose_repo(self, name, context, briefs):
+            pick = "x/unrelated" if briefs[0].startswith("x/unrelated") else "cloudflare/security-audit-skill"
+            return RepoChoice(full_name=pick, confidence=0.9, reason="x")
+
+    res = _skill_pipe(conn, tmp_path, AuthorAnalyzer(), NameHit()).run("https://youtu.be/abc")
+    assert res.outcomes[0].canonical_url == "https://github.com/cloudflare/security-audit-skill"

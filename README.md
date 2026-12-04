@@ -23,6 +23,11 @@ link ──▶ Telegram bot ──▶ SQLite queue ──▶ worker
 ## Features
 
 - **Sources:** YouTube, TikTok, Instagram (public posts work without login), GitHub, plain web pages.
+- **Finds tools mentioned only by name:** several tools/skills per video; when there is no link, it searches GitHub
+  by name, by the author's organisation and by keywords, then (with `GITHUB_TOKEN`) for `SKILL.md` files in code,
+  and finally the web (DuckDuckGo). A skill that lives in a folder of a larger repo is stored with its folder URL.
+  Matches found this way are flagged in the reply and must contain every key word of the tool's name.
+- **Links obfuscated with spaces** (`https:// github .com/a/b`, `example[.]ai`) are recognised.
 - **Persistent queue:** links are queued in SQLite and processed one by one with retries; nothing is lost on restart.
 - **De-duplication:** the same tool found in several videos is merged; when a better alternative is already in the
   base, the new entry is marked `alternative`.
@@ -106,7 +111,7 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `TELEGRAM_BOT_TOKEN` | — | required |
 | `TELEGRAM_ALLOWED_CHAT_ID` | empty = discovery mode | comma-separated chat ids |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | model for analysis and transcription |
-| `GITHUB_TOKEN` | — | optional, higher GitHub rate limit |
+| `GITHUB_TOKEN` | — | recommended: 5000 instead of 60 API calls/h, and code search for skills (a fine-grained token with no permissions is enough) |
 | `AI_TOOLS_DB_PATH` | `/var/lib/ai-tools-collector/ai_tools.db` | SQLite database |
 | `TOOLS_MD_DIR` | `/var/lib/ai-tools-collector/tools-md` | Markdown export |
 | `AUDIO_TRANSCRIPTION` | `auto` | `auto`, `whisper`, `gemini` or `off` |

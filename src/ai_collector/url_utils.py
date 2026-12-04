@@ -14,6 +14,28 @@ _URL_RE = re.compile(r"""(?:https?://|www\.)[^\s<>"'`]+""", re.IGNORECASE)
 _BARE_GH_RE = re.compile(r"""(?<![\w/.])github\.com/[\w.-]+/[\w.-]+""", re.IGNORECASE)
 _TRAILING = ".,;:!?)]}>'\"»”’…"
 
+# Zamaskowane linki z social mediów, np. "https:// github .com/a/b", "example[.]com", "github (dot) com/a/b".
+_SP = r"[ \t\u00a0]*"
+_TLDS = ("com|org|net|io|ai|dev|app|co|gg|sh|me|so|xyz|tech|tools|site|cloud|run|ly|be|pl|eu|de|uk|us|tv|"
+         "to|page|link|studio|so|gl|is|cc|fm|im|ws|info|blog|space|online|pro|world|chat|bot|build|codes")
+_SCHEME_FIX = re.compile(rf"\b(https?){_SP}:{_SP}/{_SP}/{_SP}", re.I)
+_BRACKET_DOT = re.compile(rf"{_SP}(?:\[{_SP}(?:\.|dot){_SP}\]|\({_SP}(?:\.|dot){_SP}\)){_SP}", re.I)
+_SPACED_HOST = re.compile(
+    rf"((?i:https?://|www\.|(?<![\w/.])github)[\w.-]*?){_SP}\.{_SP}({_TLDS})(?=[/:?#\n]|[ \t]*$)", re.M)
+_SPACED_SLASH = re.compile(rf"(?<![\w/.])(github\.com){_SP}/{_SP}", re.I)
+
+
+def deobfuscate(text: str) -> str:
+    """Skleja linki rozbite spacjami lub zapisane jako [.] / (dot), żeby dało się je wyciągnąć."""
+    text = _SCHEME_FIX.sub(lambda m: m.group(1).lower() + "://", text)
+    text = _BRACKET_DOT.sub(".", text)
+    for _ in range(5):
+        new = _SPACED_HOST.sub(r"\1.\2", text)
+        if new == text:
+            break
+        text = new
+    return _SPACED_SLASH.sub(r"\1/", text)
+
 _GH_RESERVED = {
     "features", "pricing", "topics", "collections", "trending", "marketplace", "sponsors",
     "orgs", "settings", "login", "signup", "about", "explore", "search", "apps", "enterprise",
@@ -106,6 +128,7 @@ def extract_urls(text: str | None) -> list[str]:
     """Wszystkie linki z tekstu (także goły `github.com/owner/repo`), bez duplikatów, w kolejności."""
     if not text:
         return []
+    text = deobfuscate(text)
     found: list[tuple[int, str]] = []
     for m in _URL_RE.finditer(text):
         found.append((m.start(), m.group(0)))
