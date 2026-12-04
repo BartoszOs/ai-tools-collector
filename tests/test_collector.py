@@ -562,3 +562,23 @@ def test_video_reading_added_to_transcript(monkeypatch, tmp_path):
             return "mowa"
 
     assert Long(video_reader=reader, max_video_seconds=300).extract("https://youtu.be/x").transcript == "mowa"
+
+
+def test_facebook_links():
+    from ai_collector.extractors import EXTRACTORS
+    from ai_collector.extractors.facebook import FacebookExtractor
+
+    assert detect_platform("https://www.facebook.com/share/r/1H5tJTjFTZ/?mibextid=wwXIfr") == "facebook"
+    assert detect_platform("https://fb.watch/abc/") == "facebook"
+    assert normalize_url("https://www.facebook.com/share/r/1H5tJTjFTZ/?mibextid=wwXIfr") == \
+        "https://facebook.com/share/r/1H5tJTjFTZ"
+    assert normalize_url("https://m.facebook.com/watch/?v=123&_rdr") == "https://facebook.com/watch?v=123"
+    assert EXTRACTORS["facebook"] is FacebookExtractor
+
+    class Ex(FacebookExtractor):
+        def fetch_info(self, url):
+            return {"title": "435 reactions · 69 shares | Seven GitHub repos | Lucas AI", "uploader": "Lucas AI",
+                    "description": "Seven GitHub repos", "duration": 42}
+
+    src = Ex().extract("https://www.facebook.com/share/r/x/?mibextid=1")
+    assert src.platform == "facebook" and src.title == "Seven GitHub repos" and src.author_handle == "Lucas AI"

@@ -34,7 +34,7 @@ class Settings:
     video_reading: str = "auto"
     max_video_seconds: int = 300
     ytdlp_cookies_file: str = ""
-    max_tools_per_source: int = 5
+    max_tools_per_source: int = 8
     max_attempts: int = 3
 
     @classmethod
@@ -53,7 +53,7 @@ class Settings:
             video_reading=(e("VIDEO_READING") or "auto").strip().lower(),
             max_video_seconds=int(e("MAX_VIDEO_SECONDS") or 300),
             ytdlp_cookies_file=(e("YTDLP_COOKIES_FILE") or "").strip(),
-            max_tools_per_source=int(e("MAX_TOOLS_PER_SOURCE") or 5),
+            max_tools_per_source=int(e("MAX_TOOLS_PER_SOURCE") or 8),
             max_attempts=int(e("QUEUE_MAX_ATTEMPTS") or 3),
         )
 

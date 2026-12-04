@@ -183,8 +183,10 @@ class YtDlpExtractor:
         with tempfile.TemporaryDirectory(prefix="aitc-video-") as tmp:
             opts = self._ydl_opts(
                 skip_download=False,
-                format="best[height<=720][ext=mp4][filesize<80M]/best[height<=720][filesize<80M]/"
-                       "bestvideo[height<=720]+bestaudio/best[filesize<80M]",
+                # „?” — format bez znanej wysokości/rozmiaru też pasuje (Facebook: „sd”/„hd”); max_filesize ucina duże
+                format="best[height<=?720][ext=mp4][filesize<?80M]/best[height<=?720][filesize<?80M]/"
+                       "bestvideo[height<=?1280]+bestaudio/worst",
+                max_filesize=120 * 1024 * 1024,
                 merge_output_format="mp4",
                 outtmpl=str(Path(tmp) / "video.%(ext)s"),
             )

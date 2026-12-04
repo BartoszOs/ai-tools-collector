@@ -60,6 +60,8 @@ def detect_platform(url: str) -> str:
         return "tiktok"
     if host == "github.com":
         return "github"
+    if host in ("facebook.com", "fb.watch", "fb.com") or host.endswith(".facebook.com"):
+        return "facebook"
     return "other"
 
 
@@ -113,7 +115,11 @@ def normalize_url(url: str) -> str:
         (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
         if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS
     ]
-    if platform in ("instagram", "tiktok"):
+    if platform == "facebook":
+        host = "facebook.com" if host in ("facebook.com", "fb.com") or host.endswith(".facebook.com") else host
+        keep = {"v", "story_fbid", "id"}  # /watch/?v=…, permalink — reszta (mibextid, rdid…) to śledzenie
+        query = [(k, v) for k, v in parse_qsl(parts.query) if k in keep]
+    elif platform in ("instagram", "tiktok"):
         query = []  # identyfikator jest w ścieżce; parametry to tylko śledzenie
     path = parts.path or "/"
     if len(path) > 1:

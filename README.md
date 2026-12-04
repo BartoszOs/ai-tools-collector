@@ -22,7 +22,7 @@ link ──▶ Telegram bot ──▶ SQLite queue ──▶ worker
 
 ## Features
 
-- **Sources:** YouTube, TikTok, Instagram (public posts work without login), GitHub, plain web pages.
+- **Sources:** YouTube, TikTok, Instagram (public posts work without login), Facebook reels and videos (including `share/r/` links), GitHub, plain web pages.
 - **Reads the video, not only the audio:** short videos (up to `MAX_VIDEO_SECONDS`, default 300 s; Instagram
   reels without a known length too) are sent to Gemini, which copies the on-screen text (tool names, `owner/repo`,
   URLs, GitHub screenshots) and the speech. Music-only reels that show tools as captions now work.
@@ -123,7 +123,7 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `VIDEO_READING` | `auto` | `off` = do not send videos to Gemini (audio only) |
 | `MAX_VIDEO_SECONDS` | `300` | longer videos are not read visually |
 | `YTDLP_COOKIES_FILE` | — | cookies for login-only content |
-| `MAX_TOOLS_PER_SOURCE` | `5` | tools taken from one link |
+| `MAX_TOOLS_PER_SOURCE` | `8` | tools taken from one link |
 | `QUEUE_MAX_ATTEMPTS` | `3` | retries per link |
 
 ## Maintenance

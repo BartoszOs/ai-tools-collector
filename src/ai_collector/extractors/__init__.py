@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .base import ExtractedSource, GenericWebExtractor, Transcriber, YtDlpExtractor
+from .facebook import FacebookExtractor
 from .instagram import InstagramExtractor
 from .tiktok import TikTokExtractor
 from .youtube import YouTubeExtractor
@@ -10,6 +11,7 @@ EXTRACTORS = {
     "youtube": YouTubeExtractor,
     "tiktok": TikTokExtractor,
     "instagram": InstagramExtractor,
+    "facebook": FacebookExtractor,
     "other": GenericWebExtractor,
 }
 
