@@ -631,3 +631,24 @@ def test_migration_adds_queue_columns(tmp_path):
     conn = open_initialized(p)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(ingest_queue)")}
     assert {"next_attempt_at", "transient_retries"} <= cols
+
+
+def test_cli_failed_and_requeue(tmp_path, monkeypatch, capsys):
+    import json as js
+
+    from ai_collector import cli
+    from ai_collector import ingest_queue as iq
+    from ai_collector.db import open_initialized
+
+    db = tmp_path / "q.db"
+    monkeypatch.setenv("AI_TOOLS_DB_PATH", str(db))
+    conn = open_initialized(db)
+    jid, _ = iq.enqueue(conn, "https://facebook.com/share/r/x?mibextid=1", 77, 5)
+    iq.claim_next(conn)
+    iq.fail(conn, jid, "HTTPStatusError 400", retry=False)
+    cli.main(["failed", "--after", "0"])
+    out = js.loads(capsys.readouterr().out)
+    assert out[0]["id"] == jid and "400" in out[0]["error_message"]
+    cli.main(["requeue", str(jid)])
+    row = conn.execute("SELECT url, chat_id, status FROM ingest_queue ORDER BY id DESC").fetchone()
+    assert row["status"] == "pending" and row["chat_id"] == 77 and row["url"] == "https://facebook.com/share/r/x"

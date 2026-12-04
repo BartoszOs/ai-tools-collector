@@ -1,4 +1,5 @@
-"""Polecenia administracyjne: init-db, export, search, stats, queue, process <url>, enqueue <url>.
+"""Polecenia administracyjne: init-db, export, search, stats, queue, process <url>, enqueue <url>,
+failed [--after ID], requeue <id>....
 
 python -m ai_collector.cli <polecenie>
 """
@@ -32,6 +33,10 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("url")
     en = sub.add_parser("enqueue", help="dodaj link do kolejki (wynik bez wiadomości Telegram)")
     en.add_argument("url")
+    fl = sub.add_parser("failed", help="nieudane zadania jako JSON (id, url, błąd)")
+    fl.add_argument("--after", type=int, default=0, help="tylko zadania o id większym niż podane")
+    rq = sub.add_parser("requeue", help="ponów nieudane zadania (wynik pójdzie do tego samego czatu)")
+    rq.add_argument("ids", type=int, nargs="+")
     a = p.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -58,6 +63,19 @@ def main(argv: list[str] | None = None) -> int:
         from .pipeline import Pipeline
 
         print(Pipeline(st, conn).run(a.url).summary())
+    elif a.cmd == "failed":
+        rows = conn.execute("SELECT id, url, attempts, error_message, finished_at FROM ingest_queue "
+                            "WHERE status='failed' AND id > ? ORDER BY id", (a.after,)).fetchall()
+        print(json.dumps([dict(r) for r in rows], ensure_ascii=False, indent=1))
+    elif a.cmd == "requeue":
+        for jid in a.ids:
+            row = conn.execute("SELECT url, chat_id, reply_to_message_id, status FROM ingest_queue WHERE id=?",
+                               (jid,)).fetchone()
+            if row is None or row["status"] != "failed":
+                print(f"#{jid}: pomijam ({'brak' if row is None else row['status']})")
+                continue
+            new_id, dup = q.enqueue(conn, normalize_url(row["url"]), row["chat_id"], row["reply_to_message_id"])
+            print(f"#{jid} → {'już w kolejce' if dup else 'dodano'} #{new_id}")
     elif a.cmd == "enqueue":
         job_id, dup = q.enqueue(conn, normalize_url(a.url))
         print(f"{'już w kolejce' if dup else 'dodano'} #{job_id}")
