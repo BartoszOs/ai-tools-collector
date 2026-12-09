@@ -167,19 +167,47 @@ def _describe_row(r: sqlite3.Row) -> str:
             f" · {r['summary_short'] or ''} · zastosowania: {', '.join(json.loads(r['use_cases'] or '[]'))}")
 
 
-def check_better(conn: sqlite3.Connection, analyzer, rec: ToolRecord) -> BetterMatch | None:
-    """Selekcja kandydatów w SQLite + krótka weryfikacja w Gemini. None = brak lepszego w bazie."""
-    cands = find_candidates(conn, category=rec.category, tags=rec.tags, use_cases=rec.use_cases,
-                            exclude_url=rec.canonical_url)
-    if not cands:
+def _cands(conn: sqlite3.Connection, rec: ToolRecord) -> list[sqlite3.Row]:
+    return find_candidates(conn, category=rec.category, tags=rec.tags, use_cases=rec.use_cases,
+                           exclude_url=rec.canonical_url)
+
+
+def _new_desc(rec: ToolRecord) -> str:
+    return (f"{rec.name} [{rec.category}] ★{rec.github_stars or '-'} push {rec.github_last_push or '-'} · "
+            f"{rec.summary_short} · zastosowania: {', '.join(rec.use_cases)}")
+
+
+def _match(cands: list[sqlite3.Row], verdict) -> BetterMatch | None:
+    if verdict is None or verdict.better_tool_id is None:
         return None
-    new_desc = (f"{rec.name} [{rec.category}] ★{rec.github_stars or '-'} push {rec.github_last_push or '-'} · "
-                f"{rec.summary_short} · zastosowania: {', '.join(rec.use_cases)}")
-    verdict = analyzer.compare(new_desc, "\n".join(_describe_row(r) for r in cands))
-    if verdict.better_tool_id is None:
-        return None
-    by_id = {r["id"]: r for r in cands}
-    hit = by_id.get(verdict.better_tool_id)
+    hit = {r["id"]: r for r in cands}.get(verdict.better_tool_id)
     if hit is None:  # model wskazał id spoza listy — ignorujemy
         return None
     return BetterMatch(tool_id=hit["id"], name=hit["name"], reason=verdict.reason)
+
+
+def check_better(conn: sqlite3.Connection, analyzer, rec: ToolRecord) -> BetterMatch | None:
+    """Selekcja kandydatów w SQLite + krótka weryfikacja w Gemini. None = brak lepszego w bazie."""
+    cands = _cands(conn, rec)
+    if not cands:
+        return None
+    return _match(cands, analyzer.compare(_new_desc(rec), "\n".join(_describe_row(r) for r in cands)))
+
+
+def check_better_many(conn: sqlite3.Connection, analyzer, recs: list[ToolRecord]) -> list[BetterMatch | None]:
+    """Jak check_better dla wielu narzędzi, ale jednym zapytaniem do Gemini (gdy analyzer ma compare_many).
+
+    Brakujące werdykty uzupełnia pojedynczo."""
+    cands = [_cands(conn, r) for r in recs]
+    todo = [i for i, c in enumerate(cands) if c]
+    out: list[BetterMatch | None] = [None] * len(recs)
+    many = getattr(analyzer, "compare_many", None)
+    if many is None or len(todo) < 2:
+        for i in todo:
+            out[i] = check_better(conn, analyzer, recs[i])
+        return out
+    verdicts = many([(_new_desc(recs[i]), "\n".join(_describe_row(r) for r in cands[i])) for i in todo])
+    verdicts = list(verdicts) + [None] * (len(todo) - len(verdicts))
+    for i, v in zip(todo, verdicts):
+        out[i] = _match(cands[i], v) if v is not None else check_better(conn, analyzer, recs[i])
+    return out

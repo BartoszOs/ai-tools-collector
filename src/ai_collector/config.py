@@ -33,6 +33,8 @@ class Settings:
     # auto | off — odczyt krótkich filmów przez Gemini (tekst na ekranie + mowa)
     video_reading: str = "auto"
     max_video_seconds: int = 300
+    # low | medium | high | default — rozdzielczość klatek wideo w Gemini (low oszczędza limit)
+    video_resolution: str = "low"
     ytdlp_cookies_file: str = ""
     max_tools_per_source: int = 8
     max_attempts: int = 3
@@ -52,6 +54,7 @@ class Settings:
             max_audio_seconds=int(e("MAX_AUDIO_SECONDS") or 900),
             video_reading=(e("VIDEO_READING") or "auto").strip().lower(),
             max_video_seconds=int(e("MAX_VIDEO_SECONDS") or 300),
+            video_resolution=(e("VIDEO_RESOLUTION") or "low").strip().lower(),
             ytdlp_cookies_file=(e("YTDLP_COOKIES_FILE") or "").strip(),
             max_tools_per_source=int(e("MAX_TOOLS_PER_SOURCE") or 8),
             max_attempts=int(e("QUEUE_MAX_ATTEMPTS") or 3),

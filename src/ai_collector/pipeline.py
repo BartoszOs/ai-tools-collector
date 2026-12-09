@@ -9,10 +9,11 @@ from typing import Callable
 
 from .config import Settings
 from .db import tx
-from .enrichers.comparator import BetterMatch, ToolRecord, add_link, check_better, link_source, upsert_source, \
+from .enrichers.comparator import BetterMatch, ToolRecord, add_link, check_better_many, link_source, upsert_source, \
     upsert_tool
 from .enrichers.github import GitHubClient, RepoInfo, parse_github_location
-from .enrichers.llm_analyzer import GeminiAnalyzer, ToolMention, make_whisper_transcriber
+from .enrichers.llm_analyzer import GeminiAnalyzer, ToolAnalysis, ToolInput, ToolMention, \
+    make_whisper_transcriber
 from .exporters.markdown import export_all
 from .extractors import ExtractedSource, GenericWebExtractor, get_extractor
 from .url_utils import detect_platform, github_repo_from_url, normalize_url, slugify
@@ -95,7 +96,8 @@ class Pipeline:
         if analyzer is None:
             if not settings.gemini_api_key:
                 raise PermanentError("Brak GEMINI_API_KEY w /etc/ai-tools-collector/env")
-            analyzer = GeminiAnalyzer(settings.gemini_api_key, settings.gemini_model)
+            analyzer = GeminiAnalyzer(settings.gemini_api_key, settings.gemini_model,
+                                      video_resolution=settings.video_resolution)
         self.analyzer = analyzer
         self.github = github or GitHubClient(settings.github_token)
         self.extractor_factory = extractor_factory or self._default_extractor
@@ -335,9 +337,18 @@ class Pipeline:
                                       author_handle=source.author_handle, raw_description=source.description,
                                       transcript=source.transcript)
 
+        prepared = []
         for m, repo in resolved:
             try:
-                outcome = self._store_tool(m, repo, source, source_id)
+                prepared.append(self._prepare_tool(m, repo))
+            except PermanentError as exc:
+                result.notes.append(str(exc))
+        analyses = self._analyze_batch(prepared, source)
+        recs = [self._record(prep, source, a) for prep, a in zip(prepared, analyses)]
+        betters = check_better_many(self.conn, self.analyzer, recs)
+        for prep, rec, better in zip(prepared, recs, betters):
+            try:
+                outcome = self._store_tool(prep, rec, better, source, source_id)
             except PermanentError as exc:
                 result.notes.append(str(exc))
                 continue
@@ -348,8 +359,7 @@ class Pipeline:
         log.info("koniec %s: %d narzędzi, eksport %s", url_n, len(result.outcomes), stats)
         return result
 
-    def _store_tool(self, m: ToolMention, repo: RepoInfo | None, source: ExtractedSource,
-                    source_id: int) -> ToolOutcome | None:
+    def _prepare_tool(self, m: ToolMention, repo: RepoInfo | None) -> dict:
         homepage = m.homepage_url or (repo.homepage if repo else None)
         if repo and repo.subpath:
             canonical = normalize_url(repo.html_url) + "/tree/" + (repo.default_branch or "HEAD") + "/" + repo.subpath
@@ -361,18 +371,47 @@ class Pipeline:
             raise PermanentError(f"{m.name}: nie znalazłem repozytorium ani strony — pominięto")
 
         page_text = self._page_text(homepage) if (homepage and not repo) else None
-        analysis = self.analyzer.analyze_tool(
-            m.name, f"{source.title or ''}\n{m.context}\n\n{source.text_for_llm(6000)}",
-            repo.brief() if repo else None, repo.readme if repo else None, page_text,
-        )
-        rec = ToolRecord(
-            canonical_url=canonical, name=analysis.name or m.name, category=analysis.category,
+        return {"m": m, "repo": repo, "homepage": homepage, "canonical": canonical, "page_text": page_text}
+
+    def _analyze_batch(self, prepared: list[dict], source: ExtractedSource) -> list[ToolAnalysis | None]:
+        """Opis wszystkich narzędzi ze źródła jednym zapytaniem; braki uzupełnia _store_tool pojedynczo."""
+        batch = getattr(self.analyzer, "analyze_tools", None)
+        if batch is None or len(prepared) < 2:
+            return [None] * len(prepared)
+        items = [ToolInput(name=p["m"].name, context=p["m"].context,
+                           repo_brief=p["repo"].brief() if p["repo"] else None,
+                           readme=p["repo"].readme if p["repo"] else None, page_text=p["page_text"])
+                 for p in prepared]
+        try:
+            out = batch(f"{source.title or ''}\n\n{source.text_for_llm(6000)}", items)
+        except Exception as exc:  # noqa: BLE001 — zapas: opis pojedynczo
+            if getattr(exc, "code", None) == 429:
+                raise  # wyczerpany limit — pojedyncze zapytania tylko by go dobijały
+            log.warning("opis zbiorczy nieudany (%s) — opisuję pojedynczo", exc)
+            return [None] * len(prepared)
+        missing = sum(a is None for a in out)
+        if missing:
+            log.info("opis zbiorczy: brak %d z %d — uzupełniam pojedynczo", missing, len(prepared))
+        return list(out) + [None] * (len(prepared) - len(out))
+
+    def _record(self, prep: dict, source: ExtractedSource, analysis: ToolAnalysis | None) -> ToolRecord:
+        m, repo = prep["m"], prep["repo"]
+        if analysis is None:
+            analysis = self.analyzer.analyze_tool(
+                m.name, f"{source.title or ''}\n{m.context}\n\n{source.text_for_llm(6000)}",
+                repo.brief() if repo else None, repo.readme if repo else None, prep["page_text"],
+            )
+        return ToolRecord(
+            canonical_url=prep["canonical"], name=analysis.name or m.name, category=analysis.category,
             summary_short=analysis.summary_short, description_detailed=analysis.description_detailed,
             use_cases=analysis.use_cases, tech_stack=analysis.tech_stack,
             deployment_type=analysis.deployment_type, tags=analysis.tags,
             github_stars=repo.stars if repo else None, github_last_push=repo.pushed_at if repo else None,
         )
-        better = check_better(self.conn, self.analyzer, rec)
+
+    def _store_tool(self, prep: dict, rec: ToolRecord, better: BetterMatch | None, source: ExtractedSource,
+                    source_id: int) -> ToolOutcome | None:
+        m, repo, homepage, canonical = prep["m"], prep["repo"], prep["homepage"], prep["canonical"]
         if better:
             rec.status = "alternative"
         with tx(self.conn):

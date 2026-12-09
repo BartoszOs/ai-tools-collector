@@ -652,3 +652,109 @@ def test_cli_failed_and_requeue(tmp_path, monkeypatch, capsys):
     cli.main(["requeue", str(jid)])
     row = conn.execute("SELECT url, chat_id, status FROM ingest_queue ORDER BY id DESC").fetchone()
     assert row["status"] == "pending" and row["chat_id"] == 77 and row["url"] == "https://facebook.com/share/r/x"
+
+
+# --- oszczędzanie limitu Gemini ---------------------------------------------------------------
+
+class TwoToolGitHub:
+    def __init__(self):
+        self.repos = {n: RepoInfo(full_name=f"x/{n}", html_url=f"https://github.com/x/{n}", description=n,
+                                  stars=5, pushed_at="2026-11-01T00:00:00Z", readme=f"# {n}")
+                      for n in ("alpha", "beta")}
+
+    def get_repo(self, owner, name, with_readme=True):
+        return self.repos.get(name.lower())
+
+    def search_repos(self, query, limit=6):
+        r = self.repos.get(query.lower())
+        return [r] if r else []
+
+
+class BatchAnalyzer(FakeAnalyzer):
+    def __init__(self, drop=()):
+        super().__init__()
+        self.drop = set(drop)
+        self.batch_calls = []
+        self.single_calls = []
+
+    def identify_tools(self, text, max_tools=5):
+        return [ToolMention(name="alpha", github_url="https://github.com/x/alpha", context="a"),
+                ToolMention(name="beta", github_url="https://github.com/x/beta", context="b")]
+
+    def _an(self, name):
+        return ToolAnalysis(name=name, category=f"cat-{name}", summary_short=name, description_detailed="d",
+                            use_cases=[], tech_stack=[], deployment_type="cli", tags=[])
+
+    def analyze_tools(self, source_context, items):
+        self.batch_calls.append([i.name for i in items])
+        return [None if i.name in self.drop else self._an(i.name) for i in items]
+
+    def analyze_tool(self, name, ctx, repo_brief, readme, page_text=None):
+        self.single_calls.append(name)
+        return self._an(name)
+
+
+def test_pipeline_describes_all_tools_in_one_request(conn, tmp_path):
+    st = replace(Settings(), md_dir=tmp_path / "md")
+    an = BatchAnalyzer()
+    res = Pipeline(st, conn, analyzer=an, github=TwoToolGitHub(), extractor_factory=lambda p: FakeExtractor(),
+                   web_search=None).run("https://youtu.be/abc")
+    assert an.batch_calls == [["alpha", "beta"]] and an.single_calls == []
+    assert {o.category for o in res.outcomes} == {"cat-alpha", "cat-beta"}
+
+
+def test_pipeline_batch_gap_falls_back_to_single(conn, tmp_path):
+    st = replace(Settings(), md_dir=tmp_path / "md")
+    an = BatchAnalyzer(drop={"beta"})
+    res = Pipeline(st, conn, analyzer=an, github=TwoToolGitHub(), extractor_factory=lambda p: FakeExtractor(),
+                   web_search=None).run("https://youtu.be/abc")
+    assert an.single_calls == ["beta"] and len(res.outcomes) == 2
+
+
+def test_analyze_tools_maps_by_index_and_video_resolution():
+    from types import SimpleNamespace
+
+    from ai_collector.enrichers.llm_analyzer import AnalysisList, GeminiAnalyzer, ToolInput
+
+    seen = {}
+
+    def gen(model, contents, config):
+        seen["prompt"] = contents
+        seen["config"] = config
+        base = dict(category="c", summary_short="s", description_detailed="d", use_cases=[], tech_stack=[],
+                    deployment_type="cli", tags=[])
+        parsed = AnalysisList(tools=[dict(index=2, name="B", **base), dict(index=9, name="X", **base)])
+        return SimpleNamespace(parsed=parsed, text="")
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=gen))
+    an = GeminiAnalyzer("k", client=client)
+    out = an.analyze_tools("src", [ToolInput(name="A"), ToolInput(name="B", readme="r" * 100000)])
+    assert out[0] is None and out[1].name == "B" and type(out[1]).__name__ == "ToolAnalysis"
+    assert "NARZĘDZIE 2: „B”" in seen["prompt"] and len(seen["prompt"]) < 40000
+    assert an.video_resolution == "low"
+
+
+def test_check_better_many_one_request_and_fallback(conn):
+    from ai_collector.enrichers.comparator import check_better_many
+
+    with tx(conn):
+        best_id, _ = upsert_tool(conn, _rec())
+
+    class Many(FakeAnalyzer):
+        def __init__(self, verdicts):
+            super().__init__(better_id=best_id)
+            self.verdicts = verdicts
+            self.many_calls = 0
+
+        def compare_many(self, pairs):
+            self.many_calls += 1
+            return self.verdicts[:len(pairs)]
+
+    recs = [_rec(url=f"https://github.com/x/t{i}", name=f"T{i}") for i in range(3)]
+    an = Many([ComparisonVerdict(better_tool_id=best_id, reason="r"), ComparisonVerdict(reason="n"), None])
+    out = check_better_many(conn, an, recs)
+    assert an.many_calls == 1 and len(an.compared) == 1  # trzeci bez werdyktu → pojedynczo
+    assert out[0].tool_id == best_id and out[1] is None and out[2].tool_id == best_id
+    ids = {r["id"] for r in conn.execute("SELECT id FROM tools")}
+    an2 = Many([ComparisonVerdict(better_tool_id=999, reason="spoza listy")] * 3)
+    assert check_better_many(conn, an2, recs) == [None, None, None] and ids == {best_id}
