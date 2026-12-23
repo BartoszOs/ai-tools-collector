@@ -98,6 +98,9 @@ def test_search_and_list(conn):
     assert [h["name"] for h in hits] == ["RAGFlow"]
     assert search_tools(conn, "whisper")[0]["name"] == "WhisperX"
     assert search_tools(conn, "") == []
+    # brak narzędzia ze wszystkimi słowami → najlepsze częściowe trafienia, nic zupełnie obcego
+    assert search_tools(conn, "whisper kubernetes")[0]["name"] == "WhisperX"
+    assert search_tools(conn, "kubernetes terraform") == []
     assert len(list_tools(conn, category="rag")) == 1
     assert len(list_tools(conn, tag="asr")) == 1
     assert get_tool(conn, "ragflow")["category"] == "rag"
