@@ -107,7 +107,7 @@ def _log_usage(model: str, kind: str, resp) -> None:
 
 
 class GeminiAnalyzer:
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash", client=None, video_resolution: str = "low"):
+    def __init__(self, api_key: str, model: str = "gemini-3.5-flash-lite", client=None, video_resolution: str = "low"):
         if client is None:
             if not api_key:
                 raise RuntimeError("Brak GEMINI_API_KEY — analiza LLM niedostępna")

@@ -115,7 +115,7 @@ All settings are environment variables; see [`.env.example`](.env.example).
 | `GEMINI_API_KEY` | — | required |
 | `TELEGRAM_BOT_TOKEN` | — | required |
 | `TELEGRAM_ALLOWED_CHAT_ID` | empty = discovery mode | comma-separated chat ids |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | model for analysis and transcription |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | model for analysis and transcription |
 | `GITHUB_TOKEN` | — | recommended: 5000 instead of 60 API calls/h, and code search for skills (a fine-grained token with no permissions is enough) |
 | `AI_TOOLS_DB_PATH` | `/var/lib/ai-tools-collector/ai_tools.db` | SQLite database |
 | `TOOLS_MD_DIR` | `/var/lib/ai-tools-collector/tools-md` | Markdown export |

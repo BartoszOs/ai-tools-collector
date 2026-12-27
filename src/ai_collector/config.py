@@ -23,7 +23,7 @@ class Settings:
     db_path: Path = Path(DEFAULT_DB)
     md_dir: Path = Path(DEFAULT_MD)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     telegram_bot_token: str = ""
     telegram_allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)
     github_token: str = ""
@@ -46,7 +46,7 @@ class Settings:
             db_path=Path(e("AI_TOOLS_DB_PATH") or DEFAULT_DB),
             md_dir=Path(e("TOOLS_MD_DIR") or DEFAULT_MD),
             gemini_api_key=(e("GEMINI_API_KEY") or "").strip(),
-            gemini_model=(e("GEMINI_MODEL") or "gemini-2.5-flash").strip(),
+            gemini_model=(e("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip(),
             telegram_bot_token=(e("TELEGRAM_BOT_TOKEN") or "").strip(),
             telegram_allowed_chat_ids=_int_set(e("TELEGRAM_ALLOWED_CHAT_ID") or ""),
             github_token=(e("GITHUB_TOKEN") or "").strip(),
