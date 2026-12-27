@@ -761,3 +761,23 @@ def test_check_better_many_one_request_and_fallback(conn):
     ids = {r["id"] for r in conn.execute("SELECT id FROM tools")}
     an2 = Many([ComparisonVerdict(better_tool_id=999, reason="spoza listy")] * 3)
     assert check_better_many(conn, an2, recs) == [None, None, None] and ids == {best_id}
+
+
+def test_llm_usage_log_records_only_counts_and_never_raises(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from ai_collector.enrichers.llm_analyzer import _log_usage
+
+    resp = SimpleNamespace(text="secret", usage_metadata=SimpleNamespace(
+        prompt_token_count=100, candidates_token_count=20, thoughts_token_count=None))
+    monkeypatch.delenv("LLM_USAGE_LOG", raising=False)
+    _log_usage("m", "analysis", resp)
+    path = tmp_path / "u.jsonl"
+    monkeypatch.setenv("LLM_USAGE_LOG", str(path))
+    _log_usage("m", "analysis", resp)
+    _log_usage("m", "analysis", SimpleNamespace())
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    assert len(rows) == 1 and (rows[0]["in"], rows[0]["out"], rows[0]["kind"]) == (100, 20, "analysis")
+    assert "secret" not in path.read_text()
+    monkeypatch.setenv("LLM_USAGE_LOG", str(tmp_path / "missing" / "u.jsonl"))
+    _log_usage("m", "analysis", resp)

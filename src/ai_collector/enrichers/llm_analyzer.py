@@ -1,7 +1,9 @@
 """Analiza przez Gemini (google-genai) z odpowiedziami w schemacie Pydantic."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -88,6 +90,22 @@ class ComparisonVerdict(BaseModel):
     reason: str
 
 
+def _log_usage(model: str, kind: str, resp) -> None:
+    """Append token counts (no content) to the file named by LLM_USAGE_LOG. Never breaks the caller."""
+    path = os.environ.get("LLM_USAGE_LOG")
+    u = getattr(resp, "usage_metadata", None)
+    if not path or u is None:
+        return
+    try:
+        row = {"t": int(time.time()), "model": model, "kind": kind,
+               "in": int(getattr(u, "prompt_token_count", 0) or 0),
+               "out": int(getattr(u, "candidates_token_count", 0) or 0) + int(getattr(u, "thoughts_token_count", 0) or 0)}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except (OSError, TypeError, ValueError) as exc:
+        log.warning("LLM usage not recorded: %s", exc)
+
+
 class GeminiAnalyzer:
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash", client=None, video_resolution: str = "low"):
         if client is None:
@@ -114,6 +132,7 @@ class GeminiAnalyzer:
         for attempt in range(1, retries + 1):
             try:
                 resp = self.client.models.generate_content(model=self.model, contents=prompt, config=config)
+                _log_usage(self.model, "analysis", resp)
                 if isinstance(resp.parsed, schema):
                     return resp.parsed
                 return schema.model_validate_json(resp.text or "{}")
@@ -254,6 +273,7 @@ class GeminiAnalyzer:
             for attempt in range(1, retries + 1):
                 try:
                     resp = self.client.models.generate_content(model=self.model, contents=[f, prompt], config=config)
+                    _log_usage(self.model, "video", resp)
                     return resp.text or ""
                 except errors.APIError as exc:
                     if getattr(exc, "code", None) in (429, 500, 502, 503, 504) and attempt < retries:
@@ -282,6 +302,7 @@ class GeminiAnalyzer:
                 model=self.model,
                 contents=[f, "Przepisz dokładnie mowę z nagrania (w oryginalnym języku), bez komentarzy."],
             )
+            _log_usage(self.model, "audio", resp)
             return resp.text or ""
         finally:
             try:
