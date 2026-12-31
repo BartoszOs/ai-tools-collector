@@ -1,45 +1,69 @@
+![AI Tools Collector: a video on a phone turns into a card in a catalogue](docs/cover.png)
+
 # AI Tools Collector
 
-Send a link to a Telegram bot — a YouTube video, TikTok, Instagram Reel, GitHub repo or tool website — and it
-figures out which AI tools the content is about, enriches them with GitHub data, and stores them in a searchable
-SQLite knowledge base. An MCP server lets Claude Code (or any MCP client) search that base.
+*[Po polsku](README.pl.md)*
+
+Someone in a 30-second reel shows a great AI tool. You save the reel. Two months later you need that tool,
+and all you remember is that "there was a guy with a terminal".
+
+This is a small Telegram bot for exactly that problem. Share the link with it, and it works out **which tool the
+video was about**, finds its repository or website, writes a short description, and files it in your own database.
+Later you search it, or let Claude search it for you.
+
+It runs on your own Linux machine and answers only you.
+
+## What it looks like
+
+You send a link to a video. A moment later the bot replies (its messages are in Polish):
 
 ```
-link ──▶ Telegram bot ──▶ SQLite queue ──▶ worker
-                                            │
-        yt-dlp: description, subtitles, audio (Gemini transcription if no subtitles)
-        Gemini: which AI tools are mentioned?
-        GitHub API: repo, README, stars, last activity
-        Gemini: short and long description, category, tags
-        compare with existing entries (new / duplicate / better alternative already known)
-                                            │
-                   SQLite (tools, sources, links) + one Markdown file per tool
-                                            │
-                 reply in Telegram  ·  CLI  ·  MCP server (search_ai_tools, get_ai_tool, …)
+✅ Whisper offline w C++ (youtube)
+
+• whisper.cpp — nowe · speech-to-text · ★55826
+  Wydajna, natywna implementacja modelu rozpoznawania mowy Whisper od OpenAI w języku C/C++.
+  https://github.com/ggml-org/whisper.cpp
 ```
 
-> The bot's messages and the generated descriptions are in **Polish**. Code comments are mostly Polish too.
+In English: *new, category speech-to-text, 55,826 stars, "a fast native implementation of OpenAI's Whisper speech
+recognition model in C/C++"*, and the link to the repository. (The video title is made up; the entry is real.)
 
-## Features
+## What it can do
 
-- **Sources:** YouTube, TikTok, Instagram (public posts work without login), Facebook reels and videos (including `share/r/` links), GitHub, plain web pages.
-- **Reads the video, not only the audio:** short videos (up to `MAX_VIDEO_SECONDS`, default 300 s; Instagram
-  reels without a known length too) are sent to Gemini, which copies the on-screen text (tool names, `owner/repo`,
-  URLs, GitHub screenshots) and the speech. Music-only reels that show tools as captions now work.
-  Set `VIDEO_READING=off` to use audio only.
-- **Saves the Gemini quota:** all tools from one source are described in one request, and the "is there a better tool already" checks for them go in one request too. Missing answers fall back to one request per tool.
-- **Finds tools mentioned only by name:** several tools/skills per video; when there is no link, it searches GitHub
-  by name, by the author's organisation and by keywords, then (with `GITHUB_TOKEN`) for `SKILL.md` files in code,
-  and finally the web (DuckDuckGo). A skill that lives in a folder of a larger repo is stored with its folder URL.
-  Matches found this way are flagged in the reply and must contain every key word of the tool's name.
-- **Links obfuscated with spaces** (`https:// github .com/a/b`, `example[.]ai`) are recognised.
-- **Persistent queue:** links are queued in SQLite and processed one by one with retries; nothing is lost on restart.
-- **De-duplication:** the same tool found in several videos is merged; when a better alternative is already in the
-  base, the new entry is marked `alternative`.
-- **Markdown export:** one `.md` file per tool (works well as an Obsidian folder).
-- **MCP server** (stdio): `search_ai_tools`, `list_ai_tools`, `get_ai_tool`, `add_ai_tool`.
-- **Private by default:** the bot only answers chat ids you allow.
-- **Hardened systemd unit:** the service can write only to its data directory.
+- **Takes links from most places people share tools:** YouTube, TikTok, Instagram, Facebook reels, GitHub and
+  ordinary web pages.
+- **Watches, not just listens.** Many short videos have only music and text on the screen. The bot reads that text too.
+- **Copes with "link in bio".** When a tool is only mentioned by name, it looks for it on GitHub and then on the web.
+  Such guesses are marked in the reply, so you know to check them.
+- **Doesn't pile up duplicates.** The same tool from five videos is one entry. If you already have something better
+  for the job, it tells you.
+- **Doesn't lose links.** They wait in a queue, get retried, and survive a restart.
+- **Leaves you with plain files.** Besides the database you get one Markdown file per tool, which works nicely as an
+  Obsidian folder.
+- **Works with Claude Code** and other MCP clients: ask *"do I have anything for reading PDFs?"* and it checks your
+  own collection.
+
+## What to know before you start
+
+- **The bot speaks Polish.** Its messages and the descriptions it writes are in Polish, and so are most code comments.
+- **It uses Google Gemini.** The content of the links you send (text, sound, short videos) goes to Google for analysis.
+- **It can be wrong.** An AI picks the tools and writes the descriptions, so check before you install anything.
+- **Video sites change often.** When one stops working, updating `yt-dlp` usually fixes it.
+
+## How it works
+
+```
+link ──▶ Telegram bot ──▶ queue (SQLite) ──▶ worker
+                                              │
+          yt-dlp      description, subtitles, sound or the video itself
+          Gemini      which AI tools is this about?
+          GitHub      repository, README, stars, last activity
+          Gemini      description, category, tags; is there a better one already?
+                                              │
+                      SQLite database + one Markdown file per tool
+                                              │
+                      Telegram reply  ·  command line  ·  MCP server
+```
 
 ## Requirements
 
@@ -156,12 +180,6 @@ All settings are environment variables; see [`.env.example`](.env.example).
 Downloading content from Instagram, TikTok or YouTube with yt-dlp may be against those platforms' terms of
 service. Use this project for personal research, respect the platforms' rules and the authors' rights, and use it
 at your own risk.
-
-## Po polsku
-
-Bot Telegram, który z linku (YouTube, TikTok, Instagram, GitHub, strona) wyciąga opisane narzędzia AI, uzupełnia
-je danymi z GitHuba i zapisuje do bazy SQLite oraz plików Markdown. Bazę przeszukuje Claude Code przez serwer MCP.
-Instalacja: sekcja *Installation* powyżej — potrzebny token bota z @BotFather i klucz Gemini z AI Studio.
 
 ## License
 

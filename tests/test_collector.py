@@ -345,7 +345,7 @@ def test_safe_get_blocks_private_and_checks_redirects(monkeypatch):
     import pytest as _pt
     from ai_collector import net
 
-    dns = {"public.example": ["93.184.216.34"], "lan.example": ["192.168.1.98"],
+    dns = {"public.example": ["93.184.216.34"], "lan.example": ["192.168.1.10"],
            "mixed.example": ["93.184.216.34", "10.0.0.1"], "v6.example": ["::ffff:127.0.0.1"]}
     monkeypatch.setattr(net, "resolve", lambda h: dns.get(h, [h]))
     for bad in ("http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://lan.example/",

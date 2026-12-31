@@ -73,7 +73,7 @@ async def send(bot: Bot, chat_id: int, text: str, reply_to: int | None = None) -
 
 
 class QueueWorker:
-    """Jeden worker, zadania po kolei (mało RAM-u na CT100). Pipeline działa w wątku."""
+    """Jeden worker, zadania po kolei (mało RAM-u). Pipeline działa w wątku."""
 
     def __init__(self, settings: Settings, bot: Bot):
         self.settings = settings
